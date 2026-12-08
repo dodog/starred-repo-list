@@ -2,7 +2,7 @@
 // @name         GitHub Starred Repos List
 // @description  Adds a button on GitHub that lists all your starred repositories (name + link).
 // @namespace    https://github.com/
-// @version      1.1
+// @version      1.2
 // @homepage     https://github.com/dodog/starred-repo-list/
 // @author       Jozef Gaal
 // @match        https://github.com/*
@@ -13,6 +13,7 @@
   'use strict';
 
   const TTL = 3 * 24 * 60 * 60 * 1000; // cache lifetime 3 days
+  const TOKEN = ''; // optional: GitHub token (no scopes needed) raises the API limit from 60 to 5000 requests/hour
   const GREY = 'color:#8b949e;';
   const short = r => r.name.split('/')[1]; // repo name without owner
   const h = (tag, props, ...kids) => {
@@ -28,8 +29,14 @@
   async function fetchStars(login) {
     const repos = [];
     for (let page = 1; ; page++) {
-      const res = await fetch(`https://api.github.com/users/${login}/starred?per_page=100&page=${page}`);
-      if (!res.ok) throw new Error(`GitHub API error ${res.status}`);
+      const res = await fetch(`https://api.github.com/users/${login}/starred?per_page=100&page=${page}`,
+        TOKEN ? { headers: { Authorization: `Bearer ${TOKEN}` } } : {});
+      if (!res.ok) {
+        const reset = res.headers.get('x-ratelimit-reset');
+        throw new Error(res.headers.get('x-ratelimit-remaining') === '0' && reset
+          ? `GitHub API rate limit reached, resets at ${new Date(reset * 1000).toLocaleTimeString()}`
+          : `GitHub API error ${res.status}`);
+      }
       const data = await res.json();
       repos.push(...data.map(r => ({ name: r.full_name, url: r.html_url })));
       if (data.length < 100) return repos;
@@ -38,13 +45,17 @@
 
   async function getStars(login, force) {
     const key = `starred-list-cache:${login}`;
+    let cached;
+    try { cached = JSON.parse(localStorage.getItem(key)); } catch (e) {}
+    if (!force && cached && Date.now() - cached.time < TTL) return cached;
     try {
-      const c = JSON.parse(localStorage.getItem(key));
-      if (!force && c && Date.now() - c.time < TTL) return c;
-    } catch (e) {}
-    const c = { time: Date.now(), repos: await fetchStars(login) };
-    try { localStorage.setItem(key, JSON.stringify(c)); } catch (e) {}
-    return c;
+      const c = { time: Date.now(), repos: await fetchStars(login) };
+      try { localStorage.setItem(key, JSON.stringify(c)); } catch (e) {}
+      return c;
+    } catch (err) {
+      if (cached) return { ...cached, error: err.message }; // fetch failed: show the old list instead
+      throw err;
+    }
   }
 
   let overlay;
@@ -67,7 +78,7 @@
     document.body.append(overlay);
 
     try {
-      const { time, repos: raw } = await getStars(login, force);
+      const { time, repos: raw, error } = await getStars(login, force);
       const repos = [...raw].sort((a, b) => short(a).localeCompare(short(b), undefined, { sensitivity: 'base' }));
       let shown = repos;
 
@@ -107,9 +118,9 @@
         },
       });
 
-      const header = h('div', { style: 'display:flex; gap:8px; align-items:center; margin-bottom:12px' },
+      const header = h('div', { style: 'display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-bottom:12px' },
         title,
-        h('span', { textContent: `updated ${ago(time)}`, style: GREY + 'font-size:12px' }),
+        h('span', { textContent: error ? `${error} - showing list from ${ago(time)}` : `updated ${ago(time)}`, style: GREY + 'font-size:12px' }),
         h('button', { className: 'btn btn-sm', textContent: 'Refresh', onclick: () => run(true) }),
         copy,
         h('button', { className: 'btn btn-sm', textContent: 'Close', onclick: close }));
